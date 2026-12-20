@@ -7,3 +7,8 @@ env/
 .vscode/
 .idea/
 *.log
+PROJECT_NOTES.md
+build/
+dist/
+installer/
+*.spec

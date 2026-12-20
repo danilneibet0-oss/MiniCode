@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import os
 import sys
+import webbrowser
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QAction, QActionGroup, QCloseEvent, QKeySequence, QTextDocument
 from PyQt6.QtWidgets import (
     QApplication,
@@ -24,8 +25,10 @@ from PyQt6.QtWidgets import (
 
 from editor import CodeEditor
 from highlighter import LANGUAGES, detect_language
+from updater import GITHUB_REPO, UpdateCheckThread
 
-APP_TITLE = "MiniCode — Редактор кода"
+APP_VERSION = "1.0.0"
+APP_TITLE = f"MiniCode v{APP_VERSION} — Редактор кода"
 
 DARK_STYLESHEET = """
 QMainWindow, QWidget {
@@ -132,6 +135,8 @@ class MainWindow(QMainWindow):
 
         self._untitled_counter = 1
         self._lang_actions: dict[str, QAction] = {}
+        self._update_thread: UpdateCheckThread | None = None
+        self._manual_update_check = False
 
         # Центральный контейнер: вкладки + скрытая панель поиска
         central = QWidget()
@@ -155,6 +160,9 @@ class MainWindow(QMainWindow):
         self._create_menus()
         self._create_status_bar()
         self.new_file()
+
+        # Проверка обновлений через GitHub при запуске (без автоматического скачивания)
+        QTimer.singleShot(500, lambda: self.check_for_updates(manual=False))
 
     def _create_find_bar(self) -> QWidget:
         bar = QWidget()
@@ -266,6 +274,16 @@ class MainWindow(QMainWindow):
             group.addAction(act)
             lang_menu.addAction(act)
             self._lang_actions[lang_name] = act
+
+        # --- Справка ---
+        help_menu = mb.addMenu("Справка")
+        act_upd = QAction("Проверить обновления...", self)
+        act_upd.triggered.connect(lambda: self.check_for_updates(manual=True))
+        help_menu.addAction(act_upd)
+        help_menu.addSeparator()
+        act_about = QAction("О программе...", self)
+        act_about.triggered.connect(self.show_about)
+        help_menu.addAction(act_about)
 
     def _add_action(self, menu, text: str, shortcut: QKeySequence, handler) -> QAction:
         act = QAction(text, self)
@@ -497,6 +515,67 @@ class MainWindow(QMainWindow):
             if os.path.isfile(local):
                 self.load_file(local)
 
+    def check_for_updates(self, manual: bool = False) -> None:
+        if self._update_thread and self._update_thread.isRunning():
+            return
+        self._manual_update_check = manual
+        if manual:
+            self.statusBar().showMessage("Проверка обновлений...", 3000)
+        self._update_thread = UpdateCheckThread(APP_VERSION, self)
+        self._update_thread.update_available.connect(self._on_update_available)
+        self._update_thread.no_update.connect(self._on_no_update)
+        self._update_thread.check_failed.connect(self._on_update_check_failed)
+        self._update_thread.start()
+
+    def _on_update_available(self, info: dict) -> None:
+        new_ver = info["version"]
+        url = info["url"]
+        notes = info.get("body", "")
+        plain_text = (
+            f"Доступна новая версия MiniCode: {new_ver}\n"
+            f"(установлена версия: {APP_VERSION}).\n"
+        )
+        if notes:
+            short_notes = notes[:350] + ("..." if len(notes) > 350 else "")
+            plain_text += f"\nЧто нового:\n{short_notes}\n"
+        plain_text += "\nОткрыть страницу релиза на GitHub для обновления?"
+
+        reply = QMessageBox.question(
+            self,
+            "Доступно обновление",
+            plain_text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            webbrowser.open(url)
+
+    def _on_no_update(self) -> None:
+        if self._manual_update_check:
+            QMessageBox.information(
+                self,
+                "Обновления",
+                f"У вас установлена последняя версия MiniCode ({APP_VERSION}).",
+            )
+
+    def _on_update_check_failed(self, error_msg: str) -> None:
+        if self._manual_update_check:
+            QMessageBox.warning(
+                self,
+                "Ошибка проверки обновлений",
+                f"Не удалось проверить обновления на GitHub:\n{error_msg}",
+            )
+
+    def show_about(self) -> None:
+        QMessageBox.about(
+            self,
+            "О программе MiniCode",
+            f"MiniCode v{APP_VERSION}\n\n"
+            "Простой редактор кода на Python + PyQt6.\n"
+            f"Репозиторий: https://github.com/{GITHUB_REPO}\n"
+            "Лицензия: MIT",
+        )
+
     def closeEvent(self, event: QCloseEvent) -> None:
         for i in range(self.tabs.count() - 1, -1, -1):
             ed = self.tabs.widget(i)
@@ -505,6 +584,8 @@ class MainWindow(QMainWindow):
                 if not self.close_tab(i):
                     event.ignore()
                     return
+        if self._update_thread and self._update_thread.isRunning():
+            self._update_thread.wait(1000)
         event.accept()
 
 
