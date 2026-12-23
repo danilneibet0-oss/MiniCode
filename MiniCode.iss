@@ -2,7 +2,7 @@
 ; Сначала запустите build_exe.bat, чтобы собралась папка dist\MiniCode
 
 #define MyAppName "MiniCode"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "Сердюков Данил Вадимович (MiniCode)"
 #define MyAppURL "https://github.com/danilneibet0-oss/MiniCode"
 #define MyAppExeName "MiniCode.exe"
@@ -28,6 +28,7 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64compatible
+ChangesAssociations=yes
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
@@ -35,6 +36,15 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "shellnew"; Description: "Добавить «MiniCode» в меню правой кнопки мыши → «Создать»"; GroupDescription: "Интеграция с Windows:"
+
+[Registry]
+; Добавляет пункт «Файл MiniCode» в контекстное меню «Создать» и ассоциирует расширение .mcode
+Root: HKA; Subkey: "Software\Classes\.mcode"; ValueType: string; ValueName: ""; ValueData: "MiniCode.File"; Flags: uninsdeletevalue; Tasks: shellnew
+Root: HKA; Subkey: "Software\Classes\.mcode\ShellNew"; ValueType: string; ValueName: "NullFile"; ValueData: ""; Flags: uninsdeletekey; Tasks: shellnew
+Root: HKA; Subkey: "Software\Classes\MiniCode.File"; ValueType: string; ValueName: ""; ValueData: "Файл MiniCode"; Flags: uninsdeletekey; Tasks: shellnew
+Root: HKA; Subkey: "Software\Classes\MiniCode.File\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: shellnew
+Root: HKA; Subkey: "Software\Classes\MiniCode.File\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: shellnew
 
 [Files]
 Source: "dist\MiniCode\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

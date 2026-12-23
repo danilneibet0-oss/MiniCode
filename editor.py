@@ -59,13 +59,13 @@ class LineNumberArea(QWidget):
 class CodeEditor(QPlainTextEdit):
     """Удобный редактор кода на базе QPlainTextEdit."""
 
-    def __init__(self, parent=None, language: str = "Python") -> None:
+    def __init__(self, parent=None, language: str = "Python", default_word_wrap: bool = False) -> None:
         super().__init__(parent)
         self.file_path: str | None = None
         self._font_size = 11
+        self._default_word_wrap = default_word_wrap
 
         self.setFont(get_preferred_mono_font(self._font_size))
-        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * TAB_WIDTH)
 
         self.line_number_area = LineNumberArea(self)
@@ -75,8 +75,12 @@ class CodeEditor(QPlainTextEdit):
         self.updateRequest.connect(self.update_line_number_area)
         self.cursorPositionChanged.connect(self.highlight_current_line)
 
-        self.update_line_number_area_width(0)
+        self._apply_mode_settings()
         self.highlight_current_line()
+
+    @property
+    def is_plain_text(self) -> bool:
+        return self.highlighter.language == "Обычный текст"
 
     @property
     def language(self) -> str:
@@ -84,6 +88,25 @@ class CodeEditor(QPlainTextEdit):
 
     def set_language(self, language: str) -> None:
         self.highlighter.set_language(language)
+        self._apply_mode_settings()
+
+    def set_default_word_wrap(self, enabled: bool) -> None:
+        self._default_word_wrap = enabled
+        self._apply_mode_settings()
+
+    def _apply_mode_settings(self) -> None:
+        if self.is_plain_text:
+            self.line_number_area.setVisible(False)
+            self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        else:
+            self.line_number_area.setVisible(True)
+            self.setLineWrapMode(
+                QPlainTextEdit.LineWrapMode.WidgetWidth
+                if self._default_word_wrap
+                else QPlainTextEdit.LineWrapMode.NoWrap
+            )
+        self.update_line_number_area_width(0)
+        self.line_number_area.update()
 
     @property
     def font_size(self) -> int:
@@ -99,6 +122,8 @@ class CodeEditor(QPlainTextEdit):
         self.update_line_number_area_width(0)
 
     def line_number_area_width(self) -> int:
+        if self.is_plain_text:
+            return 0
         digits = max(3, len(str(max(1, self.blockCount()))))
         return 14 + self.fontMetrics().horizontalAdvance("9") * digits
 

@@ -53,9 +53,12 @@ class LanguageSpec:
     multiline_rules: list[MultiLineRule] = field(default_factory=list)
 
 
-def _word_regex(words: list[str]) -> QRegularExpression:
+def _word_regex(words: list[str], case_insensitive: bool = False) -> QRegularExpression:
     pattern = r"\b(?:" + "|".join(words) + r")\b"
-    return QRegularExpression(pattern)
+    regex = QRegularExpression(pattern)
+    if case_insensitive:
+        regex.setPatternOptions(QRegularExpression.PatternOption.CaseInsensitiveOption)
+    return regex
 
 
 def _build_languages() -> dict[str, LanguageSpec]:
@@ -246,20 +249,62 @@ def _build_languages() -> dict[str, LanguageSpec]:
     # --- SQL ---
     sql_keywords = [
         "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET",
-        "DELETE", "CREATE", "TABLE", "DROP", "ALTER", "JOIN", "INNER", "LEFT",
-        "RIGHT", "OUTER", "ON", "AND", "OR", "NOT", "NULL", "AS", "ORDER", "BY",
-        "GROUP", "HAVING", "LIMIT", "OFFSET", "DISTINCT", "UNION", "PRIMARY",
-        "KEY", "FOREIGN", "REFERENCES", "INDEX", "VIEW", "CASE", "WHEN", "THEN",
-        "ELSE", "END", "ASC", "DESC", "IN", "LIKE", "BETWEEN", "IS", "EXISTS",
+        "DELETE", "CREATE", "TABLE", "DROP", "ALTER", "ADD", "COLUMN", "MODIFY",
+        "RENAME", "TRUNCATE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS",
+        "OUTER", "NATURAL", "ON", "USING", "AND", "OR", "NOT", "XOR", "NULL",
+        "TRUE", "FALSE", "AS", "ORDER", "BY", "GROUP", "HAVING", "LIMIT",
+        "OFFSET", "FETCH", "NEXT", "ROWS", "ONLY", "TOP", "DISTINCT", "ALL",
+        "ANY", "SOME", "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "UNIQUE",
+        "CHECK", "DEFAULT", "CONSTRAINT", "INDEX", "VIEW", "DATABASE", "SCHEMA",
+        "TRIGGER", "PROCEDURE", "FUNCTION", "CASCADE", "RESTRICT", "WITH",
+        "RECURSIVE", "ASC", "DESC", "IN", "LIKE", "ILIKE", "BETWEEN", "IS",
+        "EXISTS", "NULLS", "FIRST", "LAST", "COLLATE", "ENGINE", "CHARSET",
+        "COMMENT", "GRANT", "REVOKE", "TO", "USE", "SHOW", "DESCRIBE", "EXPLAIN",
+        "MERGE", "OUTPUT", "RETURNING", "TEMP", "TEMPORARY", "IF",
     ]
-    sql_re = QRegularExpression(r"\b(?:" + "|".join(sql_keywords) + r")\b")
-    sql_re.setPatternOptions(QRegularExpression.PatternOption.CaseInsensitiveOption)
+    sql_control = [
+        "CASE", "WHEN", "THEN", "ELSE", "END", "ELSIF", "ELSEIF", "ENDIF",
+        "UNION", "INTERSECT", "EXCEPT", "MINUS", "BEGIN", "START", "TRANSACTION",
+        "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "DECLARE", "WHILE", "LOOP",
+        "FOR", "DO", "RETURN", "CALL", "EXEC", "EXECUTE", "GO", "THROW", "RAISE",
+        "TRY", "CATCH", "OVER", "PARTITION",
+    ]
+    sql_types = [
+        "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT",
+        "DECIMAL", "NUMERIC", "NUMBER", "FLOAT", "DOUBLE", "PRECISION", "REAL",
+        "BIT", "BOOL", "BOOLEAN", "CHAR", "NCHAR", "VARCHAR", "NVARCHAR",
+        "VARCHAR2", "TEXT", "MEDIUMTEXT", "LONGTEXT", "CLOB", "BLOB", "BINARY",
+        "VARBINARY", "BYTEA", "DATE", "TIME", "DATETIME", "DATETIME2",
+        "TIMESTAMP", "TIMESTAMPTZ", "INTERVAL", "YEAR", "JSON", "JSONB", "XML",
+        "UUID", "UNIQUEIDENTIFIER", "SERIAL", "BIGSERIAL", "SMALLSERIAL",
+        "AUTO_INCREMENT", "IDENTITY", "ENUM", "MONEY",
+    ]
+    sql_functions = [
+        "COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "IFNULL", "ISNULL",
+        "NVL", "NULLIF", "IIF", "CAST", "CONVERT", "CONCAT", "CONCAT_WS",
+        "SUBSTRING", "SUBSTR", "LENGTH", "LEN", "CHAR_LENGTH", "LOWER", "UPPER",
+        "INITCAP", "TRIM", "LTRIM", "RTRIM", "REPLACE", "REVERSE", "POSITION",
+        "INSTR", "CHARINDEX", "LPAD", "RPAD", "ROUND", "CEIL", "CEILING",
+        "FLOOR", "ABS", "MOD", "POWER", "SQRT", "RAND", "RANDOM", "NOW",
+        "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "GETDATE",
+        "SYSDATE", "DATEADD", "DATEDIFF", "DATE_TRUNC", "DATE_FORMAT",
+        "TO_CHAR", "TO_DATE", "EXTRACT", "ROW_NUMBER", "RANK", "DENSE_RANK",
+        "NTILE", "LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE", "STRING_AGG",
+        "GROUP_CONCAT", "ARRAY_AGG", "JSON_EXTRACT", "JSON_OBJECT", "JSON_ARRAY",
+    ]
+    sql_fn_call_re = QRegularExpression(r"\b([A-Za-z_]\w*)\s*(?=\()")
     sql_spec = LanguageSpec(
         name="SQL",
-        extensions=(".sql",),
+        extensions=(".sql", ".sqlite", ".ddl", ".dml"),
         rules=[
-            (sql_re, f_kw),
-            (QRegularExpression(r"\b\d+(?:\.\d+)?\b"), f_num),
+            (_word_regex(sql_keywords, case_insensitive=True), f_kw),
+            (_word_regex(sql_control, case_insensitive=True), f_ctrl),
+            (_word_regex(sql_types, case_insensitive=True), f_type),
+            (sql_fn_call_re, f_fn),
+            (_word_regex(sql_functions, case_insensitive=True), f_fn),
+            (QRegularExpression(r"(?:@[A-Za-z_]\w*|:[A-Za-z_]\w*|\$\d+)\b"), f_prop),
+            (QRegularExpression(r"`[^`]+`"), f_attr),
+            (QRegularExpression(r"\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b"), f_num),
             (QRegularExpression(r"'(?:''|[^'])*'"), f_str),
             (QRegularExpression(r"--[^\n]*"), f_cmt),
         ],
@@ -269,7 +314,7 @@ def _build_languages() -> dict[str, LanguageSpec]:
     )
 
     # --- Plain Text ---
-    plain_spec = LanguageSpec(name="Обычный текст", extensions=(".txt", ".log", ""))
+    plain_spec = LanguageSpec(name="Обычный текст", extensions=(".txt", ".log", ".mcode", ""))
 
     specs = [
         plain_spec,
