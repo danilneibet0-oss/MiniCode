@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QStackedWidget,
     QStatusBar,
@@ -49,9 +50,15 @@ from highlighter import (
     detect_language,
     detect_language_from_content,
 )
-from updater import GITHUB_REPO, UpdateCheckThread
+from updater import (
+    GITHUB_REPO,
+    UpdateCheckThread,
+    UpdateDownloadThread,
+    get_current_install_dir,
+    launch_installer_and_update,
+)
 
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.2.0"
 APP_TITLE = f"MiniCode v{APP_VERSION} — Редактор кода"
 
 # Цвета в стиле тёмного Windows 11 Блокнота
@@ -799,6 +806,8 @@ class MainWindow(QMainWindow):
         self._untitled_counter = 1
         self._lang_actions: dict[str, QAction] = {}
         self._update_thread: UpdateCheckThread | None = None
+        self._download_thread: UpdateDownloadThread | None = None
+        self._progress_dialog: QProgressDialog | None = None
         self._manual_update_check = False
         self._update_info: dict | None = None
         self._detect_timer = QTimer(self)
@@ -1491,25 +1500,145 @@ class MainWindow(QMainWindow):
     def _show_update_dialog(self, info: dict) -> None:
         new_ver = info["version"]
         url = info["url"]
+        asset_url = info.get("asset_url")
+        asset_size = info.get("asset_size") or 0
         notes = info.get("body", "")
+
         plain_text = (
             f"Доступна новая версия MiniCode: {new_ver}\n"
             f"(установлена версия: {APP_VERSION}).\n"
         )
+        if asset_size > 0:
+            plain_text += f"Размер обновления: {asset_size / (1024 * 1024):.1f} МБ.\n"
         if notes:
             short_notes = notes[:350] + ("..." if len(notes) > 350 else "")
             plain_text += f"\nЧто нового:\n{short_notes}\n"
-        plain_text += "\nОткрыть страницу релиза на GitHub для обновления?"
 
-        reply = QMessageBox.question(
+        if asset_url:
+            plain_text += "\nСкачать и установить обновление автоматически прямо сейчас?"
+            box = QMessageBox(self)
+            box.setWindowTitle("Доступно обновление")
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setText(plain_text)
+            btn_update = box.addButton("Обновить сейчас", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Позже", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(btn_update)
+            box.exec()
+            if box.clickedButton() == btn_update:
+                self._start_update_download(info)
+        else:
+            plain_text += "\nОткрыть страницу релиза на GitHub?"
+            reply = QMessageBox.question(
+                self,
+                "Доступно обновление",
+                plain_text,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                webbrowser.open(url)
+
+    def _start_update_download(self, info: dict) -> None:
+        if self._download_thread and self._download_thread.isRunning():
+            return
+        asset_url = info.get("asset_url")
+        if not asset_url:
+            webbrowser.open(info["url"])
+            return
+
+        new_ver = info["version"]
+        total_size = int(info.get("asset_size") or 0)
+
+        dlg = QProgressDialog(
+            f"Скачивание обновления MiniCode {new_ver}...",
+            "Отмена",
+            0,
+            100,
             self,
-            "Доступно обновление",
-            plain_text,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
         )
-        if reply == QMessageBox.StandardButton.Yes:
-            webbrowser.open(url)
+        dlg.setWindowTitle("Обновление MiniCode")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+        dlg.setStyleSheet(
+            "QProgressDialog, QLabel { background-color: #252526; color: #E0E0E0; }"
+            " QProgressBar { background-color: #3C3C3C; border: none; border-radius: 4px; text-align: center; color: #FFFFFF; }"
+            " QProgressBar::chunk { background-color: #007ACC; border-radius: 4px; }"
+        )
+        self._progress_dialog = dlg
+
+        thread = UpdateDownloadThread(asset_url, new_ver, total_size=total_size, parent=self)
+        thread.progress.connect(self._on_download_progress)
+        thread.download_finished.connect(self._on_download_finished)
+        thread.download_failed.connect(self._on_download_failed)
+        dlg.canceled.connect(thread.cancel)
+
+        self._download_thread = thread
+        thread.start()
+
+    def _on_download_progress(self, downloaded: int, total: int) -> None:
+        dlg = self._progress_dialog
+        if not dlg:
+            return
+        if total > 0:
+            percent = min(100, int(downloaded * 100 / total))
+            dlg.setValue(percent)
+            dlg.setLabelText(
+                f"Скачивание обновления: {downloaded / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} МБ"
+            )
+        else:
+            dlg.setLabelText(f"Скачивание обновления: {downloaded / (1024 * 1024):.1f} МБ")
+
+    def _on_download_finished(self, installer_path: str) -> None:
+        if self._progress_dialog:
+            self._progress_dialog.close()
+            self._progress_dialog = None
+
+        # Сначала даём пользователю сохранить несохранённые вкладки
+        if not self._confirm_save_all_tabs():
+            QMessageBox.information(
+                self,
+                "Обновление отложено",
+                "Обновление скачано, но установка отменена.\n"
+                f"Вы можете запустить его позже:\n{installer_path}",
+            )
+            return
+
+        install_dir = get_current_install_dir()
+        try:
+            launch_installer_and_update(installer_path, install_dir=install_dir)
+        except OSError as exc:
+            QMessageBox.critical(
+                self,
+                "Ошибка обновления",
+                f"Не удалось запустить установочник:\n{exc}",
+            )
+            return
+
+        # Закрываем приложение без повторного запроса сохранения
+        QApplication.quit()
+
+    def _on_download_failed(self, error_msg: str) -> None:
+        if self._progress_dialog:
+            self._progress_dialog.close()
+            self._progress_dialog = None
+        if "отменена" in error_msg.lower():
+            return
+        QMessageBox.warning(
+            self,
+            "Ошибка скачивания",
+            f"Не удалось скачать обновление:\n{error_msg}\n\n"
+            "Проверьте подключение к интернету и попробуйте снова.",
+        )
+
+    def _confirm_save_all_tabs(self) -> bool:
+        for i in range(self.editors.count() - 1, -1, -1):
+            ed = self.editors.widget(i)
+            if isinstance(ed, CodeEditor) and ed.document().isModified():
+                self.tab_bar.setCurrentIndex(i)
+                if not self.close_tab(i):
+                    return False
+        return True
 
     def _on_no_update(self) -> None:
         self.btn_updates.set_has_update(False)
@@ -1539,15 +1668,14 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        for i in range(self.editors.count() - 1, -1, -1):
-            ed = self.editors.widget(i)
-            if isinstance(ed, CodeEditor) and ed.document().isModified():
-                self.tab_bar.setCurrentIndex(i)
-                if not self.close_tab(i):
-                    event.ignore()
-                    return
+        if not self._confirm_save_all_tabs():
+            event.ignore()
+            return
         if self._update_thread and self._update_thread.isRunning():
             self._update_thread.wait(1000)
+        if self._download_thread and self._download_thread.isRunning():
+            self._download_thread.cancel()
+            self._download_thread.wait(1000)
         event.accept()
 
 

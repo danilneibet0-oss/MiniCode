@@ -1,9 +1,13 @@
-"""Проверка обновлений MiniCode через GitHub Releases API (без скачивания файлов)."""
+"""Проверка, скачивание и автоматическая установка обновлений MiniCode через GitHub Releases."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -12,7 +16,9 @@ from PyQt6.QtCore import QThread, pyqtSignal
 GITHUB_REPO = "danilneibet0-oss/MiniCode"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
-REQUEST_TIMEOUT_S = 5
+REQUEST_TIMEOUT_S = 10
+DOWNLOAD_TIMEOUT_S = 30
+DOWNLOAD_CHUNK_SIZE = 65536
 
 
 def parse_version(version_str: str) -> tuple[int, ...]:
@@ -32,15 +38,35 @@ def is_newer_version(latest: str, current: str) -> bool:
     return lv > cv
 
 
+def _pick_installer_asset(assets: list[dict]) -> dict | None:
+    """Выбирает установочный .exe файл из списка вложений релиза GitHub."""
+    exe_assets = [
+        a for a in assets
+        if isinstance(a, dict)
+        and str(a.get("name", "")).lower().endswith(".exe")
+        and a.get("browser_download_url")
+    ]
+    if not exe_assets:
+        return None
+    for a in exe_assets:
+        name = str(a.get("name", "")).lower()
+        if "setup" in name:
+            return a
+    return exe_assets[0]
+
+
 def fetch_latest_release(current_version: str) -> dict | None:
     """Запрашивает информацию о последнем релизе на GitHub.
 
     Возвращает словарь с полями:
       - version: str (tag_name без префикса 'v')
+      - tag: str
       - url: str (html_url страницы релиза)
       - body: str (краткое описание релиза)
+      - asset_url: str | None (прямая ссылка на установочник .exe)
+      - asset_name: str | None
+      - asset_size: int
     либо None, если новой версии нет.
-    При сетевой ошибке выбрасывает исключение (вызывающий код решает, молчать ли).
     """
     req = urllib.request.Request(
         LATEST_RELEASE_API,
@@ -53,17 +79,63 @@ def fetch_latest_release(current_version: str) -> dict | None:
         data = json.loads(resp.read().decode("utf-8"))
 
     tag = (data.get("tag_name") or "").strip()
-    if not tag:
-        return None
-    if not is_newer_version(tag, current_version):
+    if not tag or not is_newer_version(tag, current_version):
         return None
 
+    asset = _pick_installer_asset(data.get("assets") or [])
     return {
         "version": tag.lstrip("vV"),
         "tag": tag,
         "url": data.get("html_url") or RELEASES_PAGE_URL,
         "body": (data.get("body") or "").strip(),
+        "asset_url": asset.get("browser_download_url") if asset else None,
+        "asset_name": asset.get("name") if asset else None,
+        "asset_size": int(asset.get("size") or 0) if asset else 0,
     }
+
+
+def launch_installer_and_update(installer_path: str, install_dir: str | None = None) -> None:
+    """Запускает скачанный установочник в тихом режиме и перезапускает MiniCode."""
+    args = [
+        installer_path,
+        "/SILENT",
+        "/NORESTART",
+        "/SUPPRESSMSGBOXES",
+        "/CLOSEAPPLICATIONS",
+    ]
+    if install_dir:
+        args.append(f"/DIR={install_dir}")
+
+    exe_after = os.path.join(install_dir, "MiniCode.exe") if install_dir else None
+
+    if os.name == "nt" and exe_after and os.path.isfile(exe_after):
+        # Небольшая задержка через cmd, чтобы текущий MiniCode.exe успел завершиться,
+        # затем тихая установка поверх текущей папки и автоматический перезапуск.
+        quoted_args = " ".join(f'"{a}"' for a in args)
+        cmd_script = (
+            f'ping 127.0.0.1 -n 2 >nul & '
+            f'start /wait "" {quoted_args} & '
+            f'start "" "{exe_after}"'
+        )
+        creationflags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        subprocess.Popen(
+            ["cmd.exe", "/c", cmd_script],
+            close_fds=True,
+            creationflags=creationflags,
+        )
+    else:
+        subprocess.Popen(args, close_fds=True)
+
+
+def get_current_install_dir() -> str | None:
+    """Возвращает папку установленного MiniCode.exe, если запущено из сборки PyInstaller."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return None
 
 
 class UpdateCheckThread(QThread):
@@ -81,7 +153,6 @@ class UpdateCheckThread(QThread):
         try:
             info = fetch_latest_release(self.current_version)
         except urllib.error.HTTPError as exc:
-            # 404 означает, что релизы ещё не опубликованы
             if exc.code == 404:
                 self.no_update.emit()
             else:
@@ -93,3 +164,66 @@ class UpdateCheckThread(QThread):
                 self.update_available.emit(info)
             else:
                 self.no_update.emit()
+
+
+class UpdateDownloadThread(QThread):
+    """Фоновый поток скачивания установочника MiniCode_Setup.exe с прогрессом."""
+
+    progress = pyqtSignal(int, int)  # (downloaded_bytes, total_bytes)
+    download_finished = pyqtSignal(str)  # путь к скачанному .exe
+    download_failed = pyqtSignal(str)
+
+    def __init__(self, url: str, version: str, total_size: int = 0, parent=None) -> None:
+        super().__init__(parent)
+        self.url = url
+        self.version = version
+        self.total_size = total_size
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        safe_ver = re.sub(r"[^0-9A-Za-z._-]", "_", self.version)
+        target_path = os.path.join(tempfile.gettempdir(), f"MiniCode_Setup_{safe_ver}.exe")
+        part_path = target_path + ".part"
+
+        try:
+            req = urllib.request.Request(
+                self.url,
+                headers={"User-Agent": f"MiniCode/{self.version}"},
+            )
+            with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT_S) as resp:
+                header_len = resp.headers.get("Content-Length")
+                total = int(header_len) if header_len and header_len.isdigit() else self.total_size
+                downloaded = 0
+
+                with open(part_path, "wb") as f:
+                    while not self._cancelled:
+                        chunk = resp.read(DOWNLOAD_CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        downloaded += len(chunk)
+                        self.progress.emit(downloaded, total)
+
+            if self._cancelled:
+                self._remove_quiet(part_path)
+                self.download_failed.emit("Загрузка отменена пользователем.")
+                return
+
+            if os.path.isfile(target_path):
+                os.remove(target_path)
+            os.replace(part_path, target_path)
+            self.download_finished.emit(target_path)
+        except Exception as exc:
+            self._remove_quiet(part_path)
+            self.download_failed.emit(str(exc))
+
+    @staticmethod
+    def _remove_quiet(path: str) -> None:
+        try:
+            if os.path.isfile(path):
+                os.remove(path)
+        except OSError:
+            pass
