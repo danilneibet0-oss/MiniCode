@@ -60,7 +60,7 @@ from updater import (
     launch_installer_and_update,
 )
 
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 APP_TITLE = f"MiniCode v{APP_VERSION} — Редактор кода"
 
 # Цвета в стиле тёмного Windows 11 Блокнота
@@ -1005,6 +1005,30 @@ class MainWindow(QMainWindow):
         btn.setToolTip(tooltip)
         btn.setCheckable(checkable)
         btn.setFixedHeight(28)
+        btn.setStyleSheet(
+            """
+            QToolButton {
+                background-color: transparent;
+                color: #E0E0E0;
+                border: none;
+                border-radius: 5px;
+                padding: 2px 10px;
+                font-size: 13px;
+            }
+            QToolButton:hover {
+                background-color: #353537;
+                color: #FFFFFF;
+            }
+            QToolButton:pressed {
+                background-color: #2D2D30;
+                color: #FFFFFF;
+            }
+            QToolButton:checked {
+                background-color: #3E3E42;
+                color: #FFFFFF;
+            }
+            """
+        )
         btn.clicked.connect(handler)
         return btn
 
@@ -1014,7 +1038,6 @@ class MainWindow(QMainWindow):
         bar.setFixedHeight(38)
         bar.setStyleSheet(
             f"#mainToolbar {{ background-color: {TOOLBAR_BG}; border-bottom: 1px solid #333333; }}"
-            f" #mainToolbar QWidget {{ background-color: transparent; }}"
         )
         h = QHBoxLayout(bar)
         h.setContentsMargins(8, 4, 10, 4)
@@ -1083,6 +1106,22 @@ class MainWindow(QMainWindow):
 
         # Кнопка обновлений (рупор с синей точкой, как в примере)
         self.btn_updates = UpdateBadgeButton()
+        self.btn_updates.setStyleSheet(
+            """
+            QToolButton {
+                background-color: transparent;
+                border: none;
+                border-radius: 5px;
+                padding: 0px;
+            }
+            QToolButton:hover {
+                background-color: #353537;
+            }
+            QToolButton:pressed {
+                background-color: #2D2D30;
+            }
+            """
+        )
         self.btn_updates.clicked.connect(self._on_updates_button_clicked)
         h.addWidget(self.btn_updates)
 

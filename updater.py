@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -75,8 +76,21 @@ def fetch_latest_release(current_version: str) -> dict | None:
             "User-Agent": f"MiniCode/{current_version}",
         },
     )
-    with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    last_exc: Exception | None = None
+    data = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(0.8)
+    if data is None:
+        raise last_exc or RuntimeError("Не удалось подключиться к GitHub")
 
     tag = (data.get("tag_name") or "").strip()
     if not tag or not is_newer_version(tag, current_version):
@@ -161,7 +175,13 @@ class UpdateCheckThread(QThread):
             else:
                 self.check_failed.emit(f"HTTP {exc.code}: {exc.reason}")
         except Exception as exc:
-            self.check_failed.emit(str(exc))
+            msg = str(exc)
+            if "timed out" in msg.lower():
+                msg = (
+                    "Превышено время ожидания ответа от GitHub.\n"
+                    "Проверьте подключение к интернету или VPN и попробуйте снова."
+                )
+            self.check_failed.emit(msg)
         else:
             if info:
                 self.update_available.emit(info)
