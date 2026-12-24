@@ -9,7 +9,18 @@ import re
 import sys
 import webbrowser
 
-from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import (
+    QAbstractNativeEventFilter,
+    QEvent,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    pyqtSignal,
+)
 from PyQt6.QtGui import (
     QAction,
     QActionGroup,
@@ -62,7 +73,7 @@ from updater import (
     launch_installer_and_update,
 )
 
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.2.5"
 APP_TITLE = f"MiniCode v{APP_VERSION} — Редактор кода"
 
 # Цвета в стиле тёмного Windows 11 Блокнота
@@ -828,6 +839,78 @@ if sys.platform == "win32":
             ("cyBottomHeight", ctypes.c_int),
         ]
 
+    class _Win32SnapEventFilter(QAbstractNativeEventFilter):
+        """Обрабатывает WM_NCCALCSIZE и WM_NCHITTEST без переопределения QWidget.nativeEvent."""
+
+        def __init__(self, window: "MainWindow") -> None:
+            super().__init__()
+            self._window = window
+
+        def nativeEventFilter(self, eventType, message):
+            if eventType != b"windows_generic_MSG":
+                return False, 0
+            try:
+                win = self._window
+                if not win.isVisible():
+                    return False, 0
+                target_hwnd = int(win.winId())
+                msg = wintypes.MSG.from_address(int(message))
+                if int(msg.hWnd) != target_hwnd:
+                    return False, 0
+
+                user32 = ctypes.windll.user32
+                hwnd_val = wintypes.HWND(target_hwnd)
+
+                if msg.message == WM_NCCALCSIZE and msg.wParam:
+                    if user32.IsZoomed(hwnd_val):
+                        params = _NCCALCSIZE_PARAMS.from_address(msg.lParam)
+                        pad = user32.GetSystemMetrics(SM_CXPADDEDBORDER)
+                        fx = user32.GetSystemMetrics(SM_CXSIZEFRAME) + pad
+                        fy = user32.GetSystemMetrics(SM_CYSIZEFRAME) + pad
+                        params.rgrc[0].left += fx
+                        params.rgrc[0].top += fy
+                        params.rgrc[0].right -= fx
+                        params.rgrc[0].bottom -= fy
+                    return True, 0
+
+                if msg.message == WM_NCHITTEST:
+                    x = ctypes.c_short(msg.lParam & 0xFFFF).value
+                    y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
+                    win_rect = wintypes.RECT()
+                    user32.GetWindowRect(hwnd_val, ctypes.byref(win_rect))
+
+                    if not user32.IsZoomed(hwnd_val):
+                        border = max(6, round(win.RESIZE_MARGIN * win.devicePixelRatioF()))
+                        left = x < win_rect.left + border
+                        right = x >= win_rect.right - border
+                        top = y < win_rect.top + border
+                        bottom = y >= win_rect.bottom - border
+
+                        if top and left:
+                            return True, HTTOPLEFT
+                        if top and right:
+                            return True, HTTOPRIGHT
+                        if bottom and left:
+                            return True, HTBOTTOMLEFT
+                        if bottom and right:
+                            return True, HTBOTTOMRIGHT
+                        if left:
+                            return True, HTLEFT
+                        if right:
+                            return True, HTRIGHT
+                        if top:
+                            return True, HTTOP
+                        if bottom:
+                            return True, HTBOTTOM
+
+                    local_pos = win.mapFromGlobal(QCursor.pos())
+                    if win._is_in_titlebar_caption(local_pos):
+                        return True, HTCAPTION
+                    return True, HTCLIENT
+            except Exception:
+                pass
+            return False, 0
+
 
 class MainWindow(QMainWindow):
     RESIZE_MARGIN = 6
@@ -900,9 +983,14 @@ class MainWindow(QMainWindow):
         self.new_file()
 
         self._active_resize_edges = Qt.Edge(0)
-        if sys.platform != "win32":
+        self._native_filter = None
+        app = QApplication.instance()
+        if sys.platform == "win32":
+            if app is not None:
+                self._native_filter = _Win32SnapEventFilter(self)
+                app.installNativeEventFilter(self._native_filter)
+        else:
             self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-            app = QApplication.instance()
             if app is not None:
                 app.installEventFilter(self)
 
@@ -1580,14 +1668,14 @@ class MainWindow(QMainWindow):
     def _apply_win32_frameless_frame(self) -> None:
         """Включает нативную тень/скругление Windows 11 и применяет WM_NCCALCSIZE."""
         try:
-            hwnd = int(self.winId())
+            hwnd = wintypes.HWND(int(self.winId()))
             user32 = ctypes.windll.user32
             dwmapi = ctypes.windll.dwmapi
             margins = _MARGINS(0, 0, 1, 0)
             dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
             user32.SetWindowPos(
                 hwnd,
-                0,
+                wintypes.HWND(0),
                 0,
                 0,
                 0,
@@ -1611,65 +1699,6 @@ class MainWindow(QMainWindow):
         if self.tab_bar.rect().contains(tab_pos) and self.tab_bar.is_over_interactive(tab_pos):
             return False
         return True
-
-    def nativeEvent(self, eventType, message):
-        if sys.platform == "win32" and eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
-            try:
-                msg = wintypes.MSG.from_address(int(message))
-                hwnd = msg.hWnd
-
-                if msg.message == WM_NCCALCSIZE and msg.wParam:
-                    # При развёрнутом окне компенсируем скрытую системную рамку, чтобы окно не вылезало за экран
-                    user32 = ctypes.windll.user32
-                    if user32.IsZoomed(hwnd):
-                        params = _NCCALCSIZE_PARAMS.from_address(msg.lParam)
-                        pad = user32.GetSystemMetrics(SM_CXPADDEDBORDER)
-                        fx = user32.GetSystemMetrics(SM_CXSIZEFRAME) + pad
-                        fy = user32.GetSystemMetrics(SM_CYSIZEFRAME) + pad
-                        params.rgrc[0].left += fx
-                        params.rgrc[0].top += fy
-                        params.rgrc[0].right -= fx
-                        params.rgrc[0].bottom -= fy
-                    return True, 0
-
-                if msg.message == WM_NCHITTEST:
-                    user32 = ctypes.windll.user32
-                    x = ctypes.c_short(msg.lParam & 0xFFFF).value
-                    y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
-                    win_rect = wintypes.RECT()
-                    user32.GetWindowRect(hwnd, ctypes.byref(win_rect))
-
-                    if not user32.IsZoomed(hwnd):
-                        border = max(6, round(self.RESIZE_MARGIN * self.devicePixelRatioF()))
-                        left = x < win_rect.left + border
-                        right = x >= win_rect.right - border
-                        top = y < win_rect.top + border
-                        bottom = y >= win_rect.bottom - border
-
-                        if top and left:
-                            return True, HTTOPLEFT
-                        if top and right:
-                            return True, HTTOPRIGHT
-                        if bottom and left:
-                            return True, HTBOTTOMLEFT
-                        if bottom and right:
-                            return True, HTBOTTOMRIGHT
-                        if left:
-                            return True, HTLEFT
-                        if right:
-                            return True, HTRIGHT
-                        if top:
-                            return True, HTTOP
-                        if bottom:
-                            return True, HTBOTTOM
-
-                    local_pos = self.mapFromGlobal(QCursor.pos())
-                    if self._is_in_titlebar_caption(local_pos):
-                        return True, HTCAPTION
-                    return True, HTCLIENT
-            except Exception:
-                pass
-        return super().nativeEvent(eventType, message)
 
     def changeEvent(self, event: QEvent) -> None:
         if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "title_bar"):
@@ -1889,6 +1918,11 @@ class MainWindow(QMainWindow):
         if not self._confirm_save_all_tabs():
             event.ignore()
             return
+        if self._native_filter is not None:
+            app = QApplication.instance()
+            if app is not None:
+                app.removeNativeEventFilter(self._native_filter)
+            self._native_filter = None
         if self._update_thread and self._update_thread.isRunning():
             self._update_thread.wait(1000)
         if self._download_thread and self._download_thread.isRunning():
