@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import os
 import re
 import sys
@@ -60,7 +62,7 @@ from updater import (
     launch_installer_and_update,
 )
 
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 APP_TITLE = f"MiniCode v{APP_VERSION} — Редактор кода"
 
 # Цвета в стиле тёмного Windows 11 Блокнота
@@ -792,6 +794,41 @@ class TitleBar(QWidget):
         super().mouseDoubleClickEvent(event)
 
 
+# Константы Win32 для нативной поддержки Windows 11 Snap Assist / Snap Layouts
+if sys.platform == "win32":
+    WM_NCCALCSIZE = 0x0083
+    WM_NCHITTEST = 0x0084
+    HTCLIENT = 1
+    HTCAPTION = 2
+    HTLEFT = 10
+    HTRIGHT = 11
+    HTTOP = 12
+    HTTOPLEFT = 13
+    HTTOPRIGHT = 14
+    HTBOTTOM = 15
+    HTBOTTOMLEFT = 16
+    HTBOTTOMRIGHT = 17
+    SM_CXSIZEFRAME = 32
+    SM_CYSIZEFRAME = 33
+    SM_CXPADDEDBORDER = 92
+    SWP_FRAMECHANGED = 0x0020
+    SWP_NOMOVE = 0x0002
+    SWP_NOSIZE = 0x0001
+    SWP_NOZORDER = 0x0004
+    SWP_NOACTIVATE = 0x0010
+
+    class _NCCALCSIZE_PARAMS(ctypes.Structure):
+        _fields_ = [("rgrc", wintypes.RECT * 3), ("lppos", ctypes.c_void_p)]
+
+    class _MARGINS(ctypes.Structure):
+        _fields_ = [
+            ("cxLeftWidth", ctypes.c_int),
+            ("cxRightWidth", ctypes.c_int),
+            ("cyTopHeight", ctypes.c_int),
+            ("cyBottomHeight", ctypes.c_int),
+        ]
+
+
 class MainWindow(QMainWindow):
     RESIZE_MARGIN = 6
 
@@ -799,7 +836,14 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(APP_TITLE)
         self.setWindowIcon(create_app_icon(64))
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
+        if sys.platform == "win32":
+            # На Windows оставляем нативные флаги окна (WS_THICKFRAME/WS_MAXIMIZEBOX/WS_CAPTION),
+            # чтобы работали Snap Assist, разделение экрана и верхний бар Windows 11,
+            # а стандартную шапку убираем через WM_NCCALCSIZE.
+            self.setWindowFlags(Qt.WindowType.Window)
+        else:
+            self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
+        self._dwm_initialized = False
         self.resize(1120, 740)
         self.setMinimumSize(640, 420)
         self.setAcceptDrops(True)
@@ -856,10 +900,11 @@ class MainWindow(QMainWindow):
         self.new_file()
 
         self._active_resize_edges = Qt.Edge(0)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self)
+        if sys.platform != "win32":
+            self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+            app = QApplication.instance()
+            if app is not None:
+                app.installEventFilter(self)
 
         # Проверка обновлений через GitHub при запуске
         QTimer.singleShot(600, lambda: self.check_for_updates(manual=False))
@@ -1525,6 +1570,106 @@ class MainWindow(QMainWindow):
         pos = self.mapFromGlobal(QCursor.pos())
         self._update_resize_cursor(self._hit_test_edges(pos))
         super().resizeEvent(event)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if sys.platform == "win32" and not self._dwm_initialized:
+            self._dwm_initialized = True
+            self._apply_win32_frameless_frame()
+
+    def _apply_win32_frameless_frame(self) -> None:
+        """Включает нативную тень/скругление Windows 11 и применяет WM_NCCALCSIZE."""
+        try:
+            hwnd = int(self.winId())
+            user32 = ctypes.windll.user32
+            dwmapi = ctypes.windll.dwmapi
+            margins = _MARGINS(0, 0, 1, 0)
+            dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
+            user32.SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        except Exception:
+            pass
+
+    def _is_in_titlebar_caption(self, local_pos: QPoint) -> bool:
+        """Возвращает True, если курсор находится в пустой области шапки (для перетаскивания/Snap)."""
+        if not hasattr(self, "title_bar"):
+            return False
+        tb_pos = self.title_bar.mapFrom(self, local_pos)
+        if not self.title_bar.rect().contains(tb_pos):
+            return False
+        for btn in (self.title_bar.btn_min, self.title_bar.btn_max, self.title_bar.btn_close):
+            if btn.geometry().contains(tb_pos):
+                return False
+        tab_pos = self.tab_bar.mapFrom(self.title_bar, tb_pos)
+        if self.tab_bar.rect().contains(tab_pos) and self.tab_bar.is_over_interactive(tab_pos):
+            return False
+        return True
+
+    def nativeEvent(self, eventType, message):
+        if sys.platform == "win32" and eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
+            try:
+                msg = wintypes.MSG.from_address(int(message))
+                hwnd = msg.hWnd
+
+                if msg.message == WM_NCCALCSIZE and msg.wParam:
+                    # При развёрнутом окне компенсируем скрытую системную рамку, чтобы окно не вылезало за экран
+                    user32 = ctypes.windll.user32
+                    if user32.IsZoomed(hwnd):
+                        params = _NCCALCSIZE_PARAMS.from_address(msg.lParam)
+                        pad = user32.GetSystemMetrics(SM_CXPADDEDBORDER)
+                        fx = user32.GetSystemMetrics(SM_CXSIZEFRAME) + pad
+                        fy = user32.GetSystemMetrics(SM_CYSIZEFRAME) + pad
+                        params.rgrc[0].left += fx
+                        params.rgrc[0].top += fy
+                        params.rgrc[0].right -= fx
+                        params.rgrc[0].bottom -= fy
+                    return True, 0
+
+                if msg.message == WM_NCHITTEST:
+                    user32 = ctypes.windll.user32
+                    x = ctypes.c_short(msg.lParam & 0xFFFF).value
+                    y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
+                    win_rect = wintypes.RECT()
+                    user32.GetWindowRect(hwnd, ctypes.byref(win_rect))
+
+                    if not user32.IsZoomed(hwnd):
+                        border = max(6, round(self.RESIZE_MARGIN * self.devicePixelRatioF()))
+                        left = x < win_rect.left + border
+                        right = x >= win_rect.right - border
+                        top = y < win_rect.top + border
+                        bottom = y >= win_rect.bottom - border
+
+                        if top and left:
+                            return True, HTTOPLEFT
+                        if top and right:
+                            return True, HTTOPRIGHT
+                        if bottom and left:
+                            return True, HTBOTTOMLEFT
+                        if bottom and right:
+                            return True, HTBOTTOMRIGHT
+                        if left:
+                            return True, HTLEFT
+                        if right:
+                            return True, HTRIGHT
+                        if top:
+                            return True, HTTOP
+                        if bottom:
+                            return True, HTBOTTOM
+
+                    local_pos = self.mapFromGlobal(QCursor.pos())
+                    if self._is_in_titlebar_caption(local_pos):
+                        return True, HTCAPTION
+                    return True, HTCLIENT
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
 
     def changeEvent(self, event: QEvent) -> None:
         if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "title_bar"):
