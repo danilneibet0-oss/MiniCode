@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import webbrowser
 
@@ -12,6 +13,7 @@ from PyQt6.QtGui import (
     QActionGroup,
     QCloseEvent,
     QColor,
+    QCursor,
     QFont,
     QFontMetrics,
     QIcon,
@@ -58,7 +60,7 @@ from updater import (
     launch_installer_and_update,
 )
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 APP_TITLE = f"MiniCode v{APP_VERSION} — Редактор кода"
 
 # Цвета в стиле тёмного Windows 11 Блокнота
@@ -853,7 +855,13 @@ class MainWindow(QMainWindow):
         self._create_status_bar()
         self.new_file()
 
-        # Проверка обновлений через GitHub при запуске (без автоматического скачивания)
+        self._active_resize_edges = Qt.Edge(0)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
+        # Проверка обновлений через GitHub при запуске
         QTimer.singleShot(600, lambda: self.check_for_updates(manual=False))
 
     # --- Построение меню ---
@@ -1421,7 +1429,7 @@ class MainWindow(QMainWindow):
 
     # --- Изменение размера безрамочного окна ---
     def _hit_test_edges(self, pos: QPoint) -> Qt.Edge:
-        if self.isMaximized():
+        if self.isMaximized() or not self.rect().contains(pos):
             return Qt.Edge(0)
         m = self.RESIZE_MARGIN
         edges = Qt.Edge(0)
@@ -1435,16 +1443,10 @@ class MainWindow(QMainWindow):
             edges |= Qt.Edge.BottomEdge
         return edges
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            edges = self._hit_test_edges(event.position().toPoint())
-            if edges and self.windowHandle() is not None:
-                self.windowHandle().startSystemResize(edges)
-                return
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        edges = self._hit_test_edges(event.position().toPoint())
+    def _update_resize_cursor(self, edges: Qt.Edge) -> None:
+        if edges == self._active_resize_edges:
+            return
+        self._active_resize_edges = edges
         if edges in (Qt.Edge.LeftEdge | Qt.Edge.TopEdge, Qt.Edge.RightEdge | Qt.Edge.BottomEdge):
             self.setCursor(Qt.CursorShape.SizeFDiagCursor)
         elif edges in (Qt.Edge.RightEdge | Qt.Edge.TopEdge, Qt.Edge.LeftEdge | Qt.Edge.BottomEdge):
@@ -1455,10 +1457,39 @@ class MainWindow(QMainWindow):
             self.setCursor(Qt.CursorShape.SizeVerCursor)
         else:
             self.unsetCursor()
-        super().mouseMoveEvent(event)
+
+    def eventFilter(self, obj, event: QEvent) -> bool:
+        etype = event.type()
+        if etype in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
+            if isinstance(obj, QWidget) and obj.window() is self:
+                pos = self.mapFromGlobal(QCursor.pos())
+                self._update_resize_cursor(self._hit_test_edges(pos))
+        elif etype == QEvent.Type.MouseButtonPress and isinstance(event, QMouseEvent):
+            if (
+                event.button() == Qt.MouseButton.LeftButton
+                and isinstance(obj, QWidget)
+                and obj.window() is self
+            ):
+                pos = self.mapFromGlobal(QCursor.pos())
+                edges = self._hit_test_edges(pos)
+                if edges and self.windowHandle() is not None:
+                    self._update_resize_cursor(Qt.Edge(0))
+                    self.windowHandle().startSystemResize(edges)
+                    return True
+        return super().eventFilter(obj, event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        self._update_resize_cursor(Qt.Edge(0))
+        super().leaveEvent(event)
+
+    def resizeEvent(self, event) -> None:
+        pos = self.mapFromGlobal(QCursor.pos())
+        self._update_resize_cursor(self._hit_test_edges(pos))
+        super().resizeEvent(event)
 
     def changeEvent(self, event: QEvent) -> None:
         if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "title_bar"):
+            self._update_resize_cursor(Qt.Edge(0))
             self.title_bar.sync_maximize_icon()
         super().changeEvent(event)
 
@@ -1511,7 +1542,10 @@ class MainWindow(QMainWindow):
         if asset_size > 0:
             plain_text += f"Размер обновления: {asset_size / (1024 * 1024):.1f} МБ.\n"
         if notes:
-            short_notes = notes[:350] + ("..." if len(notes) > 350 else "")
+            clean_notes = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", notes)
+            clean_notes = re.sub(r"(?m)^\s*#{1,6}\s*", "", clean_notes)
+            clean_notes = clean_notes.replace("**", "").replace("`", "").strip()
+            short_notes = clean_notes[:350] + ("..." if len(clean_notes) > 350 else "")
             plain_text += f"\nЧто нового:\n{short_notes}\n"
 
         if asset_url:

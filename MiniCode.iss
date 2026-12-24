@@ -2,7 +2,7 @@
 ; Сначала запустите build_exe.bat, чтобы собралась папка dist\MiniCode
 
 #define MyAppName "MiniCode"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.2.1"
 #define MyAppPublisher "Сердюков Данил Вадимович (MiniCode)"
 #define MyAppURL "https://github.com/danilneibet0-oss/MiniCode"
 #define MyAppExeName "MiniCode.exe"
@@ -15,6 +15,12 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}/releases
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription=Установщик {#MyAppName} — лёгкий редактор кода
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}
+VersionInfoCopyright=Copyright (C) 2026 {#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DisableDirPage=no
 DefaultGroupName={#MyAppName}
