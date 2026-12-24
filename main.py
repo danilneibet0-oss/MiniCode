@@ -6,7 +6,7 @@ import os
 import sys
 import webbrowser
 
-from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QActionGroup,
@@ -16,11 +16,13 @@ from PyQt6.QtGui import (
     QFontMetrics,
     QIcon,
     QKeySequence,
+    QLinearGradient,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
+    QRadialGradient,
     QTextDocument,
 )
 from PyQt6.QtWidgets import (
@@ -44,7 +46,7 @@ from editor import CodeEditor
 from highlighter import LANGUAGES, detect_language
 from updater import GITHUB_REPO, UpdateCheckThread
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 APP_TITLE = f"MiniCode v{APP_VERSION} — Редактор кода"
 
 # Цвета в стиле тёмного Windows 11 Блокнота
@@ -253,34 +255,61 @@ SQL_TEMPLATES: list[tuple[str, str]] = [
 ]
 
 
+def _resource_path(relative_path: str) -> str:
+    """Возвращает путь к ресурсу при запуске из исходников или из PyInstaller."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, relative_path)
+
+
 def create_app_icon(size: int = 32) -> QIcon:
-    """Создаёт минималистичную иконку MiniCode в стиле современного блокнота."""
+    """Возвращает иконку MiniCode (вариант 3: графитовый squircle с >_)."""
+    ico_path = _resource_path(os.path.join("assets", "icon.ico"))
+    if os.path.isfile(ico_path):
+        icon = QIcon(ico_path)
+        if not icon.isNull():
+            return icon
+
+    png_path = _resource_path(os.path.join("assets", "icon.png"))
+    if os.path.isfile(png_path):
+        icon = QIcon(png_path)
+        if not icon.isNull():
+            return icon
+
+    # Запасная отрисовка на случай отсутствия файлов в assets/
     pm = QPixmap(size, size)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-    # Основной корпус иконки
-    rect = QRectF(3, 4, size - 6, size - 7)
-    p.setBrush(QColor("#2B7FD4"))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawRoundedRect(rect, 5, 5)
+    pad = size * 0.05
+    side = size - pad * 2
+    rect = QRectF(pad, pad, side, side)
+    tile = QPainterPath()
+    tile.addRoundedRect(rect, side * 0.24, side * 0.24)
+    bg = QLinearGradient(0, rect.top(), 0, rect.bottom())
+    bg.setColorAt(0.0, QColor("#2D3340"))
+    bg.setColorAt(1.0, QColor("#151820"))
+    p.fillPath(tile, bg)
 
-    # Светлая нижняя подложка
-    p.setBrush(QColor("#4FA3E3"))
-    p.drawRoundedRect(QRectF(3, size - 10, size - 6, 7), 4, 4)
+    glow = QRadialGradient(QPointF(size * 0.45, size * 0.14), side * 0.72)
+    glow.setColorAt(0.0, QColor(255, 255, 255, 26))
+    glow.setColorAt(1.0, QColor(255, 255, 255, 0))
+    p.fillPath(tile, glow)
 
-    # Верхние «кольца» блокнота
-    p.setBrush(QColor("#1A3F66"))
-    for i in range(4):
-        x = 6 + i * ((size - 16) / 3)
-        p.drawRoundedRect(QRectF(x, 2, 4, 6), 1.5, 1.5)
+    p.setPen(QPen(QColor(255, 255, 255, 65), max(1.0, size * 0.03)))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawPath(tile)
 
-    # Строки кода
-    p.setPen(QPen(QColor("#FFFFFF"), max(1.5, size * 0.06), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    p.drawLine(8, int(size * 0.44), size - 9, int(size * 0.44))
-    p.drawLine(8, int(size * 0.59), size - 12, int(size * 0.59))
-    p.drawLine(8, int(size * 0.74), size - 14, int(size * 0.74))
+    sw = max(1.8, side * 0.115)
+    chev = QPainterPath()
+    chev.moveTo(size * 0.275, size * 0.335)
+    chev.lineTo(size * 0.455, size * 0.505)
+    chev.lineTo(size * 0.275, size * 0.675)
+    p.setPen(QPen(QColor("#4EC9B0"), sw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.drawPath(chev)
+
+    p.setPen(QPen(QColor("#569CD6"), sw * 0.88, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(size * 0.525, size * 0.675), QPointF(size * 0.750, size * 0.675))
 
     p.end()
     return QIcon(pm)

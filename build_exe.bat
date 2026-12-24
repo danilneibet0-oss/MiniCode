@@ -34,6 +34,8 @@ echo [3/3] Собираю MiniCode.exe...
     --windowed ^
     --onedir ^
     --name "MiniCode" ^
+    --icon "assets\icon.ico" ^
+    --add-data "assets;assets" ^
     --collect-submodules PyQt6 ^
     main.py
 
