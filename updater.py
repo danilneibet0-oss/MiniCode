@@ -96,38 +96,41 @@ def fetch_latest_release(current_version: str) -> dict | None:
 
 def launch_installer_and_update(installer_path: str, install_dir: str | None = None) -> None:
     """Запускает скачанный установочник в тихом режиме и перезапускает MiniCode."""
-    args = [
-        installer_path,
-        "/SILENT",
-        "/NORESTART",
-        "/SUPPRESSMSGBOXES",
-        "/CLOSEAPPLICATIONS",
-    ]
+    flags = ["/SILENT", "/NORESTART", "/SUPPRESSMSGBOXES", "/CLOSEAPPLICATIONS"]
     if install_dir:
-        args.append(f"/DIR={install_dir}")
+        flags.append(f'/DIR="{install_dir}"')
 
     exe_after = os.path.join(install_dir, "MiniCode.exe") if install_dir else None
 
     if os.name == "nt" and exe_after and os.path.isfile(exe_after):
-        # Небольшая задержка через cmd, чтобы текущий MiniCode.exe успел завершиться,
-        # затем тихая установка поверх текущей папки и автоматический перезапуск.
-        quoted_args = " ".join(f'"{a}"' for a in args)
-        cmd_script = (
-            f'ping 127.0.0.1 -n 2 >nul & '
-            f'start /wait "" {quoted_args} & '
-            f'start "" "{exe_after}"'
+        # Пишем временный .bat-скрипт, чтобы избежать экранирования кавычек в cmd.exe /c
+        bat_path = os.path.join(tempfile.gettempdir(), "minicode_apply_update.bat")
+        flags_str = " ".join(flags)
+        bat_content = (
+            "@echo off\r\n"
+            "chcp 65001 >nul\r\n"
+            "ping 127.0.0.1 -n 3 >nul\r\n"
+            f'"{installer_path}" {flags_str}\r\n'
+            f'if exist "{exe_after}" start "" "{exe_after}"\r\n'
+            'del "%~f0" >nul 2>&1\r\n'
         )
+        with open(bat_path, "w", encoding="utf-8") as f:
+            f.write(bat_content)
+
         creationflags = (
             getattr(subprocess, "DETACHED_PROCESS", 0)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
         subprocess.Popen(
-            ["cmd.exe", "/c", cmd_script],
+            ["cmd.exe", "/c", bat_path],
             close_fds=True,
             creationflags=creationflags,
         )
     else:
+        args = [installer_path, "/SILENT", "/NORESTART", "/SUPPRESSMSGBOXES", "/CLOSEAPPLICATIONS"]
+        if install_dir:
+            args.append(f"/DIR={install_dir}")
         subprocess.Popen(args, close_fds=True)
 
 
