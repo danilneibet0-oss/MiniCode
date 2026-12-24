@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from PyQt6.QtCore import QRegularExpression
 from PyQt6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat
@@ -344,6 +345,96 @@ def detect_language(file_path: str | None) -> str:
         if ext in spec.extensions:
             return name
     return "Обычный текст"
+
+
+# Основное расширение для несохранённых вкладок при автосмене языка
+PRIMARY_EXTENSIONS: dict[str, str] = {
+    "Python": ".py",
+    "SQL": ".sql",
+    "JavaScript / TS": ".js",
+    "HTML / XML": ".html",
+    "CSS": ".css",
+    "JSON": ".json",
+    "Markdown": ".md",
+    "C / C++ / C# / Java": ".cpp",
+    "Обычный текст": ".txt",
+}
+
+_CONTENT_PATTERNS: list[tuple[str, list[tuple[re.Pattern[str], int]]]] = [
+    (
+        "Python",
+        [
+            (re.compile(r"^\s*def\s+[A-Za-z_]\w*\s*\(", re.MULTILINE), 3),
+            (re.compile(r"^\s*class\s+[A-Za-z_]\w*\s*[:(]", re.MULTILINE), 3),
+            (re.compile(r"^\s*(?:import\s+\w+|from\s+[\w.]+\s+import\s+)", re.MULTILINE), 2),
+            (re.compile(r"^\s*(?:try|else|finally)\s*:\s*$", re.MULTILINE), 2),
+            (re.compile(r"^\s*(?:elif|if|for|while|except|with)\b.+:\s*$", re.MULTILINE), 2),
+            (re.compile(r"\bprint\s*\("), 2),
+            (re.compile(r'"""|\'\'\''), 2),
+            (re.compile(r"^\s*#\s+.+", re.MULTILINE), 1),
+        ],
+    ),
+    (
+        "SQL",
+        [
+            (re.compile(r"\bSELECT\b[\s\S]+?\bFROM\b", re.IGNORECASE), 4),
+            (re.compile(r"\bINSERT\s+INTO\b", re.IGNORECASE), 4),
+            (re.compile(r"\bUPDATE\s+\w[\w.]*\s+SET\b", re.IGNORECASE), 4),
+            (re.compile(r"\bDELETE\s+FROM\b", re.IGNORECASE), 4),
+            (re.compile(r"\bCREATE\s+(?:TABLE|INDEX|VIEW|DATABASE|SCHEMA)\b", re.IGNORECASE), 4),
+            (re.compile(r"\bALTER\s+TABLE\b", re.IGNORECASE), 4),
+            (re.compile(r"\bDROP\s+(?:TABLE|INDEX|VIEW|DATABASE)\b", re.IGNORECASE), 4),
+            (re.compile(r"\b(?:INNER|LEFT|RIGHT|FULL|CROSS)\s+JOIN\b", re.IGNORECASE), 3),
+            (re.compile(r"\b(?:GROUP|ORDER)\s+BY\b", re.IGNORECASE), 2),
+            (re.compile(r"^\s*--", re.MULTILINE), 1),
+        ],
+    ),
+    (
+        "JavaScript / TS",
+        [
+            (re.compile(r"\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*="), 3),
+            (re.compile(r"\bfunction\s+[A-Za-z_$][\w$]*\s*\("), 3),
+            (re.compile(r"\bconsole\.(?:log|warn|error)\s*\("), 3),
+            (re.compile(r"=>\s*\{"), 2),
+        ],
+    ),
+    (
+        "HTML / XML",
+        [
+            (re.compile(r"<!DOCTYPE\s+html", re.IGNORECASE), 4),
+            (re.compile(r"<\s*(?:html|head|body|div|script|style)\b[^>]*>", re.IGNORECASE), 3),
+            (re.compile(r"<!--[\s\S]*?-->"), 2),
+        ],
+    ),
+    (
+        "JSON",
+        [
+            (re.compile(r'^\s*[\{\[]\s*"[^"]+"\s*:', re.MULTILINE), 4),
+        ],
+    ),
+]
+
+
+def detect_language_from_content(text: str) -> str | None:
+    """Пытается определить язык по содержимому кода для несохранённых вкладок."""
+    sample = text.strip()
+    if len(sample) < 6:
+        return None
+    # Ограничиваем объём проверки для скорости на больших файлах
+    sample = sample[:4000]
+
+    best_lang: str | None = None
+    best_score = 0
+    for lang, checks in _CONTENT_PATTERNS:
+        score = 0
+        for pattern, weight in checks:
+            if pattern.search(sample):
+                score += weight
+        if score > best_score:
+            best_score = score
+            best_lang = lang
+
+    return best_lang if best_score >= 3 else None
 
 
 class CodeHighlighter(QSyntaxHighlighter):

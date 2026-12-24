@@ -2,7 +2,7 @@
 ; Сначала запустите build_exe.bat, чтобы собралась папка dist\MiniCode
 
 #define MyAppName "MiniCode"
-#define MyAppVersion "1.1.1"
+#define MyAppVersion "1.1.2"
 #define MyAppPublisher "Сердюков Данил Вадимович (MiniCode)"
 #define MyAppURL "https://github.com/danilneibet0-oss/MiniCode"
 #define MyAppExeName "MiniCode.exe"
@@ -59,3 +59,11 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Запустить {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure InitializeWizard;
+begin
+  { Отступ чекбоксов, чтобы они не обрезались слева при масштабировании Windows }
+  WizardForm.TasksList.Offset := ScaleX(12);
+  WizardForm.RunList.Offset := ScaleX(12);
+end;

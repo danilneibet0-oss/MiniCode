@@ -43,10 +43,15 @@ from PyQt6.QtWidgets import (
 )
 
 from editor import CodeEditor
-from highlighter import LANGUAGES, detect_language
+from highlighter import (
+    LANGUAGES,
+    PRIMARY_EXTENSIONS,
+    detect_language,
+    detect_language_from_content,
+)
 from updater import GITHUB_REPO, UpdateCheckThread
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 APP_TITLE = f"MiniCode v{APP_VERSION} — Редактор кода"
 
 # Цвета в стиле тёмного Windows 11 Блокнота
@@ -90,6 +95,44 @@ QPlainTextEdit {{
     border: none;
     selection-background-color: #264F78;
     selection-color: #FFFFFF;
+}}
+QScrollBar:vertical {{
+    background-color: {EDITOR_BG};
+    width: 12px;
+    margin: 0px;
+}}
+QScrollBar::handle:vertical {{
+    background-color: #424242;
+    min-height: 28px;
+    border-radius: 5px;
+    margin: 2px;
+}}
+QScrollBar::handle:vertical:hover {{
+    background-color: #555555;
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+    background: none;
+    height: 0px;
+}}
+QScrollBar:horizontal {{
+    background-color: {EDITOR_BG};
+    height: 12px;
+    margin: 0px;
+}}
+QScrollBar::handle:horizontal {{
+    background-color: #424242;
+    min-width: 28px;
+    border-radius: 5px;
+    margin: 2px;
+}}
+QScrollBar::handle:horizontal:hover {{
+    background-color: #555555;
+}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+    background: none;
+    width: 0px;
 }}
 QStatusBar {{
     background-color: {ACCENT_COLOR};
@@ -758,6 +801,10 @@ class MainWindow(QMainWindow):
         self._update_thread: UpdateCheckThread | None = None
         self._manual_update_check = False
         self._update_info: dict | None = None
+        self._detect_timer = QTimer(self)
+        self._detect_timer.setSingleShot(True)
+        self._detect_timer.setInterval(200)
+        self._detect_timer.timeout.connect(self._auto_detect_current_language)
 
         # Вкладки и стек редакторов
         self.tab_bar = NotepadTabBar(self)
@@ -1118,12 +1165,14 @@ class MainWindow(QMainWindow):
     ) -> CodeEditor:
         ed = CodeEditor(self, language=language, default_word_wrap=self.wrap_action.isChecked())
         ed.file_path = file_path
+        ed._manual_language = False  # type: ignore[attr-defined]
         if content:
             ed.setPlainText(content)
         ed.document().setModified(False)
 
         ed.cursorPositionChanged.connect(self._update_status)
         ed.modificationChanged.connect(lambda _mod, editor=ed: self._update_tab_title(editor))
+        ed.textChanged.connect(lambda editor=ed: self._on_editor_text_changed(editor))
 
         self.editors.addWidget(ed)
         idx = self.tab_bar.addTab(title, modified=False)
@@ -1287,9 +1336,37 @@ class MainWindow(QMainWindow):
         if act:
             act.setChecked(True)
 
+    def _on_editor_text_changed(self, ed: CodeEditor) -> None:
+        if ed.file_path:
+            return
+        # Если вкладку полностью очистили — снова включаем автоопределение языка
+        if not ed.toPlainText().strip():
+            ed._manual_language = False  # type: ignore[attr-defined]
+            return
+        if not getattr(ed, "_manual_language", False) and ed is self.current_editor():
+            self._detect_timer.start()
+
+    def _auto_detect_current_language(self) -> None:
+        ed = self.current_editor()
+        if not ed or ed.file_path or getattr(ed, "_manual_language", False):
+            return
+        detected = detect_language_from_content(ed.toPlainText())
+        if not detected or detected == ed.language:
+            return
+        ed.set_language(detected)
+        idx = self.editors.indexOf(ed)
+        if idx >= 0:
+            title = self.tab_bar.tabText(idx)
+            stem, ext = os.path.splitext(title)
+            new_ext = PRIMARY_EXTENSIONS.get(detected)
+            if new_ext and stem.startswith("Новый_") and ext.lower() != new_ext:
+                self.tab_bar.setTabText(idx, f"{stem}{new_ext}")
+        self._update_status()
+
     def _set_language(self, language: str) -> None:
         ed = self.current_editor()
         if ed:
+            ed._manual_language = True  # type: ignore[attr-defined]
             ed.set_language(language)
             self._update_status()
 
