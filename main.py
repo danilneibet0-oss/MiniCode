@@ -73,7 +73,7 @@ from updater import (
     launch_installer_and_update,
 )
 
-APP_VERSION = "1.2.5"
+APP_VERSION = "1.2.6"
 APP_TITLE = f"MiniCode v{APP_VERSION} — Редактор кода"
 
 # Цвета в стиле тёмного Windows 11 Блокнота

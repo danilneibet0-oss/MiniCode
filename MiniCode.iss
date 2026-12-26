@@ -2,7 +2,7 @@
 ; Сначала запустите build_exe.bat, чтобы собралась папка dist\MiniCode
 
 #define MyAppName "MiniCode"
-#define MyAppVersion "1.2.5"
+#define MyAppVersion "1.2.6"
 #define MyAppPublisher "Сердюков Данил Вадимович (MiniCode)"
 #define MyAppURL "https://github.com/danilneibet0-oss/MiniCode"
 #define MyAppExeName "MiniCode.exe"
@@ -53,11 +53,16 @@ Name: "shellnew"; Description: "Добавить «MiniCode» в меню пра
 Root: HKA; Subkey: "Software\Classes\.mcode"; ValueType: string; ValueName: ""; ValueData: "MiniCode.File"; Flags: uninsdeletevalue; Tasks: shellnew
 Root: HKA; Subkey: "Software\Classes\.mcode\ShellNew"; ValueType: string; ValueName: "NullFile"; ValueData: ""; Flags: uninsdeletekey; Tasks: shellnew
 Root: HKA; Subkey: "Software\Classes\MiniCode.File"; ValueType: string; ValueName: ""; ValueData: "Файл MiniCode"; Flags: uninsdeletekey; Tasks: shellnew
-Root: HKA; Subkey: "Software\Classes\MiniCode.File\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: shellnew
+Root: HKA; Subkey: "Software\Classes\MiniCode.File\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\assets\file_icon.ico"; Tasks: shellnew
 Root: HKA; Subkey: "Software\Classes\MiniCode.File\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: shellnew
+; Отдельная иконка документа для файлов, открываемых по умолчанию через MiniCode («Открыть с помощью → Всегда»)
+Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\assets\file_icon.ico"
+Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 
 [Files]
 Source: "dist\MiniCode\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "assets\file_icon.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
